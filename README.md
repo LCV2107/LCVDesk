@@ -32,7 +32,7 @@ Objetivo: latencia mínima (15–30 ms extremo a extremo en LAN gigabit).
 | 4.2 Mouse y teclado | Implementada — en pruebas |
 | 4.3 Descubrimiento | Pendiente |
 | 4.4 Cifrado y aceptación | Pendiente |
-| 4.5 Portapapeles y archivos | Pendiente |
+| 4.5 Portapapeles y archivos | Portapapeles de texto e imágenes en los dos sentidos (protocolo v6, botón 📋) — en pruebas, sin publicar (0.5.0-beta.2); archivos pendiente |
 | Actualización por GitHub (updater) | Implementada — requiere fijar el repositorio |
 | Complemento IGP_Soft (manejar las pantallas del remoto desde IGP_Soft) | Implementado (0.4.0-beta.1) — en pruebas ([docs/IGP_SOFT.md](docs/IGP_SOFT.md)) |
 | Pantallas grandes (2K, 4K, panorámicas): vista ajustada, al ancho o a tamaño real con zoom; puntero aparte del vídeo, siempre a tamaño real (protocolo v5) | Implementado (0.4.0-beta.4) — en pruebas |

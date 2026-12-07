@@ -3,6 +3,7 @@
 
 mod auth;
 mod autostart;
+mod clipboard;
 mod discovery;
 mod host;
 mod identity;

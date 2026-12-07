@@ -7,8 +7,9 @@ use std::io::{self, Read, Write};
 
 /// Versión que habla esta compilación. 3 añade el audio (`Audio`, `AudioEnable`) y las miniaturas
 /// de monitores (`PreviewRequest`, `Preview`); 4, el túnel de complementos (`Plugin*`); 5, el
-/// puntero aparte de la imagen (`CursorShape`, `CursorPos`).
-pub const PROTOCOL_VERSION: u32 = 5;
+/// puntero aparte de la imagen (`CursorShape`, `CursorPos`); 6, el portapapeles compartido
+/// (`ClipboardEnable`, `Clipboard`).
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Versión más antigua con la que se sigue hablando (sin audio). Un host acepta cualquier visor
 /// entre esta y `PROTOCOL_VERSION`; un visor nuevo que choca con un host antiguo reintenta con esta.
 pub const MIN_PROTOCOL_VERSION: u32 = 2;
@@ -19,6 +20,8 @@ pub const PLUGIN_PROTOCOL_VERSION: u32 = 4;
 /// Primera versión con el puntero aparte: el host deja de pintarlo en el vídeo y el visor lo dibuja
 /// encima, siempre a su tamaño real aunque la imagen se vea reducida.
 pub const CURSOR_PROTOCOL_VERSION: u32 = 5;
+/// Primera versión con portapapeles compartido (texto e imágenes) en los dos sentidos.
+pub const CLIPBOARD_PROTOCOL_VERSION: u32 = 6;
 /// Motivos de `PluginError`.
 pub const PLUGIN_NOT_INSTALLED: &str = "no_instalado";
 pub const PLUGIN_NOT_RESPONDING: &str = "no_responde";
@@ -115,6 +118,25 @@ pub enum Message {
     /// Host → visor: dónde está el puntero (su punto activo, en píxeles del monitor que se ve) y
     /// qué forma tiene. `visible` es falso si está oculto o en otro monitor.
     CursorPos { id: u64, x: i32, y: i32, visible: bool },
+
+    // --- Desde la versión 6: portapapeles compartido. ---
+    /// Visor → host: compartir o no el portapapeles. Apagado, el host no envía lo que se copia allí.
+    ClipboardEnable { on: bool },
+    /// En los dos sentidos: lo que se acaba de copiar en un equipo, para dejarlo en el otro.
+    Clipboard(ClipboardContent),
+}
+
+/// Contenido del portapapeles que se comparte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipboardContent {
+    Text(String),
+    /// Imagen comprimida en PNG (una captura en RGBA no cabría en un mensaje).
+    Image {
+        width: u32,
+        height: u32,
+        #[serde(with = "serde_bytes")]
+        png: Vec<u8>,
+    },
 }
 
 /// Imagen de un puntero en RGBA de 8 bits (sin premultiplicar).
@@ -275,6 +297,25 @@ mod tests {
         assert_eq!(postcard::to_allocvec(&Message::PluginQuery).unwrap(), [21]);
         assert_eq!(postcard::to_allocvec(&Message::PluginClose { channel: 1 }).unwrap(), [27, 1]);
         assert_eq!(postcard::to_allocvec(&Message::CursorPos { id: 0, x: 0, y: 0, visible: false }).unwrap()[0], 29);
+        assert_eq!(postcard::to_allocvec(&Message::ClipboardEnable { on: true }).unwrap(), [30, 1]);
+    }
+
+    #[test]
+    fn clipboard_roundtrip() {
+        let msgs = [
+            Message::ClipboardEnable { on: false },
+            Message::Clipboard(ClipboardContent::Text("año ✓
+segunda línea".into())),
+            Message::Clipboard(ClipboardContent::Image { width: 2, height: 1, png: vec![0x89, b'P', b'N', b'G'] }),
+        ];
+        let mut wire = Vec::new();
+        for m in &msgs {
+            write_message(&mut wire, m).unwrap();
+        }
+        let mut cursor = io::Cursor::new(wire);
+        for m in &msgs {
+            assert_eq!(&read_message(&mut cursor).unwrap(), m);
+        }
     }
 
     #[test]

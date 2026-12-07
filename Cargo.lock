@@ -1902,6 +1902,7 @@ name = "lcvdesk"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "eframe",
  "hostname",
  "lcv-audio",
@@ -1909,6 +1910,7 @@ dependencies = [
  "lcv-codec",
  "lcv-input",
  "lcv-proto",
+ "png",
  "raw-window-handle",
  "serde",
  "serde_json",

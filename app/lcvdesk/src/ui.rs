@@ -1041,6 +1041,20 @@ impl App {
                         viewer.set_audio(!on);
                     }
                 }
+                // Portapapeles compartido (texto e imágenes) en los dos sentidos.
+                if viewer.shared().clipboard_supported {
+                    let on = viewer.clipboard_on();
+                    let (txt, col) = if on { ("📋 Portapapeles", GREEN) } else { ("📋 Portapapeles apagado", Color32::GRAY) };
+                    let hint = if on {
+                        "Lo que copias en un equipo se puede pegar en el otro (texto e imágenes). Clic para dejar de \
+                         compartirlo, por ejemplo antes de copiar una contraseña: la conexión aún no está cifrada."
+                    } else {
+                        "El portapapeles no se comparte. Clic para poder copiar en un equipo y pegar en el otro."
+                    };
+                    if ui.button(RichText::new(txt).color(col)).on_hover_text(hint).clicked() {
+                        viewer.set_clipboard(!on);
+                    }
+                }
                 plugins_button(ui, viewer, igp_local.as_ref());
                 view_menu(ui, self.view, self.view_pct, self.cursor_scale, cursor_supported, &mut new_view, &mut new_cursor_scale);
             }

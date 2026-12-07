@@ -4,7 +4,7 @@ use eframe::egui;
 use lcv_codec::H264Decoder;
 use crate::plugins::{self, Channel};
 use lcv_proto::{
-    AUDIO_PROTOCOL_VERSION, CURSOR_PROTOCOL_VERSION, CursorShape, DEFAULT_PORT, DisplayInfo, MIN_PROTOCOL_VERSION, Message, PLUGIN_ACCESS_DENIED, PLUGIN_NOT_ALLOWED,
+    AUDIO_PROTOCOL_VERSION, CLIPBOARD_PROTOCOL_VERSION, CURSOR_PROTOCOL_VERSION, CursorShape, DEFAULT_PORT, DisplayInfo, MIN_PROTOCOL_VERSION, Message, PLUGIN_ACCESS_DENIED, PLUGIN_NOT_ALLOWED,
     PLUGIN_NOT_INSTALLED, PLUGIN_NOT_RESPONDING, PLUGIN_PROTOCOL_VERSION, PROTOCOL_VERSION, PluginInfo, REJECT_VERSION,
     read_message, write_message,
 };
@@ -65,6 +65,8 @@ pub struct Shared {
     pub host_name: String,
     /// El host habla una versión con audio (se sabe al aceptar la conexión).
     pub audio_supported: bool,
+    /// El host comparte el portapapeles (versión 6).
+    pub clipboard_supported: bool,
     /// Miniaturas de monitores recién llegadas; la interfaz las recoge y las convierte en texturas.
     pub previews: Vec<lcv_proto::DisplayPreview>,
     /// El host habla una versión con complementos (v4).
@@ -106,6 +108,8 @@ pub struct Viewer {
     key_owner: u64,
     /// Reproducir el sonido del equipo remoto (botón 🔊/🔇).
     audio_on: Arc<AtomicBool>,
+    /// Compartir el portapapeles (botón 📋).
+    clipboard_on: Arc<AtomicBool>,
     /// Última petición de miniatura por monitor (para no pedirlas en cada fotograma).
     preview_asked: Mutex<std::collections::HashMap<u32, Instant>>,
     /// Complementos abiertos, por canal.
@@ -125,6 +129,7 @@ impl Viewer {
             host_id: String::new(),
             host_name: String::new(),
             audio_supported: false,
+            clipboard_supported: false,
             previews: Vec::new(),
             plugin_supported: false,
             remote_plugins: None,
@@ -136,6 +141,7 @@ impl Viewer {
         let channels: Channels = Default::default();
         let stop = Arc::new(AtomicBool::new(false));
         let audio_on = Arc::new(AtomicBool::new(crate::settings::load_audio()));
+        let clipboard_on = Arc::new(AtomicBool::new(crate::settings::load_clipboard()));
         let writer = Arc::new(Mutex::new(None));
 
         // Canal del hook de teclado → socket. Un hilo dedicado escribe las teclas capturadas para que
@@ -173,13 +179,13 @@ impl Viewer {
 
         let (pw_tx, pw_rx) = std::sync::mpsc::channel::<Option<(String, bool)>>();
 
-        let (sh, st, wr, t, au, chs) =
-            (shared.clone(), stop.clone(), writer.clone(), target.clone(), audio_on.clone(), channels.clone());
+        let (sh, st, wr, t, au, cb, chs) =
+            (shared.clone(), stop.clone(), writer.clone(), target.clone(), audio_on.clone(), clipboard_on.clone(), channels.clone());
         let ui_ctx = ctx.clone();
         thread::Builder::new()
             .name("viewer".into())
             .spawn(move || {
-                let result = run(&t, initial_password, pw_rx, &sh, &st, &wr, &au, &chs, &ctx);
+                let result = run(&t, initial_password, pw_rx, &sh, &st, &wr, &au, &cb, &chs, &ctx);
                 // Sin sesión no hay túnel: se cierran las tuberías (el panel del complemento lo nota).
                 for (_, ch) in lock(&chs).drain() {
                     ch.close();
@@ -204,6 +210,7 @@ impl Viewer {
             pw_tx,
             key_owner,
             audio_on,
+            clipboard_on,
             preview_asked: Mutex::new(Default::default()),
             channels,
             next_channel: AtomicU32::new(1),
@@ -270,6 +277,19 @@ impl Viewer {
         }
     }
 
+    pub fn clipboard_on(&self) -> bool {
+        self.clipboard_on.load(Ordering::Relaxed)
+    }
+
+    /// Comparte o deja de compartir el portapapeles (en los dos sentidos). Se recuerda.
+    pub fn set_clipboard(&self, on: bool) {
+        self.clipboard_on.store(on, Ordering::Relaxed);
+        crate::settings::save_clipboard(on);
+        if self.shared().clipboard_supported {
+            self.send(&Message::ClipboardEnable { on });
+        }
+    }
+
     /// La interfaz entrega la contraseña escrita por el usuario (y si debe recordarse).
     pub fn provide_password(&self, password: String, remember: bool) {
         let _ = self.pw_tx.send(Some((password, remember)));
@@ -327,6 +347,7 @@ fn run(
     stop: &Arc<AtomicBool>,
     writer: &Arc<Mutex<Option<TcpStream>>>,
     audio_on: &AtomicBool,
+    clipboard_on: &Arc<AtomicBool>,
     channels: &Channels,
     ctx: &egui::Context,
 ) -> std::io::Result<String> {
@@ -415,7 +436,17 @@ fn run(
                 sh.audio_supported = version >= AUDIO_PROTOCOL_VERSION;
                 sh.plugin_supported = version >= PLUGIN_PROTOCOL_VERSION;
                 sh.cursor_supported = version >= CURSOR_PROTOCOL_VERSION;
+                sh.clipboard_supported = version >= CLIPBOARD_PROTOCOL_VERSION;
                 drop(sh);
+                if version >= CLIPBOARD_PROTOCOL_VERSION {
+                    if let Some(s) = lock(writer).as_mut() {
+                        write_message(s, &Message::ClipboardEnable { on: clipboard_on.load(Ordering::Relaxed) })?;
+                    }
+                    let wr = writer.clone();
+                    crate::clipboard::spawn_watcher(clipboard_on.clone(), stop.clone(), move |m| {
+                        lock(&wr).as_mut().is_some_and(|s| write_message(s, &m).is_ok())
+                    });
+                }
                 if version >= PLUGIN_PROTOCOL_VERSION
                     && let Some(s) = lock(writer).as_mut()
                 {
@@ -438,7 +469,7 @@ fn run(
                 sh.displays = displays;
                 sh.current_display = current;
             }
-            // Host antiguo que no conoce esta versión: se reintenta con la anterior (5 → 4 → 3 → 2). El
+            // Host antiguo que no conoce esta versión: se reintenta con la anterior (6 → 5 → 4 → 3 → 2). El
             // rechazo por versión llega antes de pedir contraseña o aceptación, así que no se repiten.
             Message::Rejected { reason } if reason == REJECT_VERSION && version > MIN_PROTOCOL_VERSION => {
                 info!("el host no admite la versión {version} del protocolo; reintentando con la {}", version - 1);
@@ -452,6 +483,11 @@ fn run(
                 sh.previews.push(p);
                 drop(sh);
                 ctx.request_repaint();
+            }
+            Message::Clipboard(content) => {
+                if clipboard_on.load(Ordering::Relaxed) {
+                    crate::clipboard::apply(content);
+                }
             }
             Message::Audio(a) => {
                 if audio_on.load(Ordering::Relaxed) {
@@ -757,6 +793,100 @@ mod tests {
         assert_eq!(shape.rgba.len(), (shape.width * shape.height * 4) as usize);
         drop(sh);
         viewer.disconnect();
+        thread::sleep(Duration::from_millis(500));
+    }
+
+    /// Portapapeles por una sesión real contra el host de este equipo, hablando el protocolo a mano:
+    /// lo copiado aquí llega al visor, lo que envía el visor queda en el portapapeles y no rebota.
+    /// Usa el portapapeles real (al final deja el texto que hubiera).
+    /// `cargo test -p lcvdesk clipboard_through_session -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn clipboard_through_session() {
+        use lcv_proto::ClipboardContent;
+
+        let _ = tracing_subscriber::fmt().with_test_writer().with_thread_names(true).try_init();
+        let previous = arboard::Clipboard::new().unwrap().get_text().ok();
+        let port = 47_173;
+        let host = crate::host::Host::start(port);
+        thread::sleep(Duration::from_millis(500));
+        let h = host.clone();
+        thread::spawn(move || {
+            for _ in 0..100 {
+                if h.state().pending.is_some() {
+                    h.answer(true);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write_message(&mut stream, &Message::Hello { version: PROTOCOL_VERSION, name: "prueba".into() }).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut reader = stream.try_clone().unwrap();
+        thread::spawn(move || {
+            while let Ok(m) = read_message(&mut reader) {
+                if !matches!(m, Message::VideoFrame(_) | Message::CursorPos { .. } | Message::CursorShape(_)) && tx.send(m).is_err() {
+                    break;
+                }
+            }
+        });
+        let next_clipboard = |within: Duration| {
+            let t = Instant::now();
+            while let Some(left) = within.checked_sub(t.elapsed()) {
+                match rx.recv_timeout(left) {
+                    Ok(Message::Clipboard(c)) => return Some(c),
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+            None
+        };
+        let t = Instant::now();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(20)).expect("sin respuesta del host") {
+                Message::Accepted { .. } => break,
+                Message::Rejected { reason } => panic!("rechazado: {reason}"),
+                _ => assert!(t.elapsed() < Duration::from_secs(20)),
+            }
+        }
+        write_message(&mut stream, &Message::ClipboardEnable { on: true }).unwrap();
+        thread::sleep(Duration::from_millis(500));
+
+        // Copiado en el host → llega al visor.
+        let copied = format!("copiado en el host {}", std::process::id());
+        arboard::Clipboard::new().unwrap().set_text(copied.clone()).unwrap();
+        assert_eq!(next_clipboard(Duration::from_secs(5)), Some(ClipboardContent::Text(copied)));
+        println!("ok: texto del host al visor");
+
+        // Enviado por el visor → queda en el portapapeles del host y no se devuelve.
+        let sent = "desde el visor: año ✓".to_string();
+        write_message(&mut stream, &Message::Clipboard(ClipboardContent::Text(sent.clone()))).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(arboard::Clipboard::new().unwrap().get_text().unwrap(), sent);
+        assert_eq!(next_clipboard(Duration::from_millis(1500)), None, "el host devolvió lo que acababa de recibir");
+        println!("ok: texto del visor al host, sin rebote");
+
+        // Imagen enviada por el visor.
+        let png = crate::clipboard::encode_png(2, 2, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]).unwrap();
+        write_message(&mut stream, &Message::Clipboard(ClipboardContent::Image { width: 2, height: 2, png })).unwrap();
+        thread::sleep(Duration::from_millis(700));
+        let img = arboard::Clipboard::new().unwrap().get_image().unwrap();
+        assert_eq!((img.width, img.height), (2, 2));
+        assert_eq!(next_clipboard(Duration::from_millis(1500)), None, "el host devolvió la imagen");
+        println!("ok: imagen del visor al host, sin rebote");
+
+        // Apagado: lo copiado en el host ya no sale.
+        write_message(&mut stream, &Message::ClipboardEnable { on: false }).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        arboard::Clipboard::new().unwrap().set_text("no debe salir").unwrap();
+        assert_eq!(next_clipboard(Duration::from_millis(1500)), None, "con el portapapeles apagado no se envía");
+        println!("ok: apagado no envía");
+
+        let _ = stream.shutdown(Shutdown::Both);
+        if let Some(t) = previous {
+            let _ = arboard::Clipboard::new().unwrap().set_text(t);
+        }
         thread::sleep(Duration::from_millis(500));
     }
 }

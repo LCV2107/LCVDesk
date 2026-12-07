@@ -6,7 +6,7 @@ use lcv_codec::H264Encoder;
 use lcv_input::{Injector, TargetRect};
 use crate::plugins;
 use lcv_proto::{
-    AUDIO_PROTOCOL_VERSION, AudioChunk, CURSOR_PROTOCOL_VERSION, CursorShape, DisplayInfo, DisplayPreview, MIN_PROTOCOL_VERSION, Message, PLUGIN_ACCESS_DENIED,
+    AUDIO_PROTOCOL_VERSION, AudioChunk, CLIPBOARD_PROTOCOL_VERSION, CURSOR_PROTOCOL_VERSION, CursorShape, DisplayInfo, DisplayPreview, MIN_PROTOCOL_VERSION, Message, PLUGIN_ACCESS_DENIED,
     PLUGIN_NOT_ALLOWED, PLUGIN_NOT_INSTALLED, PLUGIN_NOT_RESPONDING, PLUGIN_UNKNOWN, PROTOCOL_VERSION, REJECT_VERSION, VideoFrame,
     read_message, write_message,
 };
@@ -308,6 +308,12 @@ fn run_session(stream: TcpStream, stop: Arc<AtomicBool>, peer_version: u32) -> a
     // Túnel de complementos: cola propia que nunca descarta. Si la red va lenta, quien envía espera
     // (y el complemento nota la presión en su tubería) en vez de perder datos.
     let (plugin_tx, plugin_rx) = mpsc::sync_channel::<Message>(64);
+    // Portapapeles: lo enciende el visor con ClipboardEnable; va por la cola que nunca descarta.
+    let clipboard_on = Arc::new(AtomicBool::new(false));
+    if peer_version >= CLIPBOARD_PROTOCOL_VERSION {
+        let tx = plugin_tx.clone();
+        crate::clipboard::spawn_watcher(clipboard_on.clone(), stop.clone(), move |m| tx.send(m).is_ok());
+    }
     spawn_writer(stream.try_clone()?, rx, audio_rx, plugin_rx, stop.clone());
     spawn_reader(
         stream.try_clone()?,
@@ -320,6 +326,7 @@ fn run_session(stream: TcpStream, stop: Arc<AtomicBool>, peer_version: u32) -> a
         audio_on.clone(),
         preview_tx,
         plugin_tx,
+        clipboard_on,
     );
     if peer_version >= AUDIO_PROTOCOL_VERSION {
         spawn_audio(audio_tx, audio_on, stop.clone());
@@ -608,6 +615,7 @@ fn spawn_reader(
     audio_on: Arc<AtomicBool>,
     preview_tx: mpsc::Sender<u32>,
     plugin_tx: SyncSender<Message>,
+    clipboard_on: Arc<AtomicBool>,
 ) {
     thread::Builder::new()
         .name("host-reader".into())
@@ -636,6 +644,12 @@ fn spawn_reader(
                     | Message::Unicode { .. }
                     | Message::ReleaseAll)) => injector.handle(&msg),
                     Ok(Message::AudioEnable { on }) => audio_on.store(on, Ordering::Relaxed),
+                    Ok(Message::ClipboardEnable { on }) => clipboard_on.store(on, Ordering::Relaxed),
+                    Ok(Message::Clipboard(content)) => {
+                        if clipboard_on.load(Ordering::Relaxed) {
+                            crate::clipboard::apply(content);
+                        }
+                    }
                     Ok(Message::PreviewRequest { index }) => {
                         let _ = preview_tx.send(index);
                     }

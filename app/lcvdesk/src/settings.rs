@@ -47,6 +47,15 @@ fn write_file(name: &str, value: &str) {
     let _ = std::fs::write(path, value);
 }
 
+/// ¿Compartir el portapapeles durante la sesión? Activado por defecto (botón 📋 para apagarlo).
+pub fn load_clipboard() -> bool {
+    std::fs::read_to_string(file_in_dir("clipboard")).map(|s| s.trim() != "off").unwrap_or(true)
+}
+
+pub fn save_clipboard(on: bool) {
+    write_file("clipboard", if on { "on" } else { "off" });
+}
+
 /// ¿Abrir el programa (en la bandeja) al iniciar sesión en Windows? Activado por defecto.
 pub fn load_autostart() -> bool {
     std::fs::read_to_string(file_in_dir("autostart")).map(|s| s.trim() != "off").unwrap_or(true)
